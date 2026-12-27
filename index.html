@@ -242,27 +242,37 @@ async function boot() {
   try { const r = await sb.rpc('public_settings'); S.pub = r.data?.[0] || {} } catch (e) { S.pub = {} }
   const { data } = await sb.auth.getSession()
   S.session = data.session
-  sb.auth.onAuthStateChange((_e, s) => { if ((s?.user?.id || null) !== (S.session?.user?.id || null)) { S.session = s; start() } })
+  if (/access_token|refresh_token|error_description/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search + '#/')
+  sb.auth.onAuthStateChange((_e, s) => { if ((s?.user?.id || null) !== (S.session?.user?.id || null)) { S.session = s; setTimeout(start, 0) } })
   window.addEventListener('hashchange', route)
   start()
 }
+let runId = 0
 async function start() {
-  if (!S.session) return renderLogin()
+  const my = ++runId
+  if (!S.session) { S.profile = null; S.access = []; return renderLogin() }
   $('#app').innerHTML = '<div class="boot">Memuat…</div>'
-  const uid = S.session.user.id
-  const [p, a, st] = await Promise.all([
-    sb.from('profiles').select('*').eq('id', uid).single(),
-    sb.from('menu_access').select('*').eq('user_id', uid),
-    sb.from('mosque_settings').select('*').single(),
-  ])
-  if (!p.data || p.data.is_active === false) {
-    const why = p.data ? 'Hubungi admin masjid.' : `Baris profil untuk akun ini belum ada atau tidak terbaca. Jalankan <b>sql/005_perbaiki_profil.sql</b> di Supabase SQL Editor, lalu muat ulang.<br><small>Detail: ${esc(p.error?.message || 'tidak ada baris profil')}</small>`
-    $('#app').innerHTML = `<div class="setup"><h2>${p.data ? 'Akun dinonaktifkan' : 'Profil tidak ditemukan'}</h2><p>${why}</p><button class="btn" id="lo">Keluar</button></div>`
-    $('#lo').onclick = () => sb.auth.signOut(); return
+  const fail = (title, detail) => {
+    if (my !== runId) return
+    $('#app').innerHTML = `<div class="setup"><h2>${title}</h2><p>${detail}</p><div class="acts" style="justify-content:center"><button class="btn" id="rt">Coba lagi</button><button class="btn ghost" id="lo">Keluar</button></div></div>`
+    $('#rt').onclick = start; $('#lo').onclick = () => sb.auth.signOut()
   }
-  if (p.data.jabatan_id) { const j = await sb.from('roles').select('name').eq('id', p.data.jabatan_id).single(); p.data.roles = j.data || null }
-  S.profile = p.data; S.access = a.data || []; S.settings = st.data || {}
-  renderShell(); route()
+  try {
+    const uid = S.session.user.id
+    const load = Promise.all([
+      sb.from('profiles').select('*').eq('id', uid).single(),
+      sb.from('menu_access').select('*').eq('user_id', uid),
+      sb.from('mosque_settings').select('*').single(),
+    ])
+    const limit = new Promise((_, rej) => setTimeout(() => rej(new Error('Waktu habis saat memuat data. Periksa koneksi internet, isi config.js, serta Site URL di Supabase.')), window.START_MS || 12000))
+    const [p, a, st] = await Promise.race([load, limit])
+    if (my !== runId) return
+    if (!p.data) return fail('Profil tidak ditemukan', `Baris profil untuk akun ini belum ada atau tidak terbaca. Jalankan <b>sql/005_perbaiki_profil.sql</b> di Supabase SQL Editor, lalu coba lagi.<br><small>Detail: ${esc(p.error?.message || 'tidak ada baris profil')}</small>`)
+    if (p.data.is_active === false) return fail('Akun dinonaktifkan', 'Hubungi admin masjid.')
+    if (p.data.jabatan_id) { const j = await sb.from('roles').select('name').eq('id', p.data.jabatan_id).single(); p.data.roles = j.data || null }
+    S.profile = p.data; S.access = a.data || []; S.settings = st.data || {}
+    renderShell(); route()
+  } catch (e) { console.error(e); fail('Gagal memuat aplikasi', esc(e.message)) }
 }
 
 /* ===== Login ===== */
@@ -338,7 +348,7 @@ function drawNav() {
 const PAGES = { '': () => pageDash, laporan: () => pageLaporan, kalender: () => pageKalender, realisasi: () => pageRealisasi, pengingat: () => pagePengingat, pengguna: () => pageUsers, pengaturan: () => pageSettings }
 const MENU_OF = { laporan: 'laporan_keuangan', kalender: 'kalender', realisasi: 'laporan_kegiatan', pengingat: 'pengingat_wa', pengguna: 'pengguna', pengaturan: 'pengaturan' }
 async function route() {
-  if (!S.profile) return
+  if (!S.profile || /access_token|error_code|error_description/.test(location.hash)) return
   const cur = location.hash.replace(/^#\//, '')
   const [a, b] = cur.split('/')
   const item = NAVS.find((n) => hkey(n) === cur)
